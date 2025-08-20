@@ -1,4 +1,4 @@
-# Transformer-based Spectral Regression
+# Transformer-based Regression on 1D spectra
 
 This repo trains a 1D Transformer to predict target concentrations of 3 chemical compounds from measured spectra.  
 It supports:
@@ -95,6 +95,7 @@ Filtering:
 - By default, rows with `Y[:,1] >= 95` are removed (see `load_matlab_dataset_raw` in `run_wanda.py` to change).
 
 To be fixed: Dataset shouldn't come already with train and test split. Initial Train and Test are merged and splitted again in the code anyway.
+
 ---
 
 
@@ -122,7 +123,7 @@ poetry run python run_wanda.py --search --data ./DatasetWanda.mat
 ```
 
 ---
-### 3)
+### 3)Custom hyperparameters
 1) and 2) can run with specific hyperparameter values or hyperparameter grid by simply modifying DEFAULT_BEST_PARAMS or DEFAULT_PARAM_GRID in run_wanda.py
 
 

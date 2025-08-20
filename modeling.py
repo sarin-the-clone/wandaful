@@ -2,7 +2,7 @@
 # Author: Sarin Nhek
 # Date: 20-08-2025
 # Version: 1.3
-# Description: Spectral regression pipeline with Transformer (skorch + scikit-learn),
+# Description: Regression pipeline with Transformer for 1D spectra,
 #              hyperparameter search (HalvingRandomSearchCV), and refit path with known params.
 
 import math
