@@ -49,8 +49,8 @@ argparse
 ### Option 1: Install with pip
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\\Scripts\\activate
+python -m venv your_venv
+source your_venv/bin/activate   # Windows: .venv\\Scripts\\activate
 pip install --upgrade pip
 
 # CPU PyTorch
@@ -101,7 +101,7 @@ To be fixed: Dataset shouldn't come already with train and test split. Initial T
 ## Quick start
 
 ### Note :
-Remember to activate your virtual environment :
+Remember to activate your virtual environment if ti is not the case :
 ```bash
 source your_venv/bin/activate
 ```
