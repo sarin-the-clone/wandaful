@@ -46,7 +46,7 @@ argparse
 
 ## Installation
 
-### Option 1: Install with pip
+### > Option 1: Install with pip
 
 ```bash
 python -m venv your_venv
@@ -65,7 +65,7 @@ The scripts automatically select GPU if `torch.cuda.is_available()`.
 
 ---
 
-### Option 2: Install with Poetry
+### > Option 2: Install with Poetry
 
 ```bash
 poetry init --no-interaction
@@ -79,8 +79,10 @@ poetry shell
 ```
 
 If you want GPU support, pick the CUDA-specific `torch` wheel from [pytorch.org](https://pytorch.org/get-started/locally/) and install via Poetry.
- 
-### Clone the repository
+
+---
+
+### > Clone the repository
 
 ```bash
 cd where_you_want_to_clone
