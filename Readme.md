@@ -79,8 +79,14 @@ poetry shell
 ```
 
 If you want GPU support, pick the CUDA-specific `torch` wheel from [pytorch.org](https://pytorch.org/get-started/locally/) and install via Poetry.
+ 
+### Clone the repository
 
-
+```bash
+cd where_you_want_to_clone
+git clone https://github.com/sarin-the-clone/wandaful.git
+cd wanadaful
+```
 ---
 
 ## Data
@@ -102,7 +108,7 @@ To be fixed: Dataset shouldn't come already with train and test split. Initial T
 ## Quick start
 
 ### Note :
-Remember to activate your virtual environment if ti is not the case :
+Remember to activate your virtual environment if it is not already the case :
 ```bash
 source your_venv/bin/activate
 ```
@@ -123,8 +129,8 @@ poetry run python run_wanda.py --search --data ./DatasetWanda.mat
 ```
 
 ---
-### 3)Custom hyperparameters
-1) and 2) can run with specific hyperparameter values or hyperparameter grid by simply modifying DEFAULT_BEST_PARAMS or DEFAULT_PARAM_GRID in run_wanda.py
+### 3) Custom hyperparameters
+***1) Refit with known best hyper-parameters*** and ***2) Run hyperparameter search*** can run with specific hyperparameter values or hyperparameter grid by modifying DEFAULT_BEST_PARAMS or DEFAULT_PARAM_GRID in run_wanda.py
 
 
 ## CLI
