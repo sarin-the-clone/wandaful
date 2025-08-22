@@ -15,7 +15,8 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from skorch import NeuralNetRegressor
 from skorch.callbacks import EarlyStopping, GradientNormClipping, LRScheduler
 from skorch.dataset import ValidSplit
-from sklearn.base import BaseEstimator, TransformerMixin
+from skorch.callbacks import Callback
+from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.pipeline import Pipeline
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.preprocessing import StandardScaler
@@ -199,6 +200,29 @@ def make_pipeline(input_len,
     pipe = Pipeline([("xderiv", NthDerivative(n=x_deriv_n)), ("xscale", StandardScaler()), ("reg", reg)])
     return pipe
 
+class CVFoldScorer(Callback):
+    def __init__(self, X_val_pre, y_val, y_transformer=None, name='cv_rmse', every_k=10):
+        self.X_val_pre=np.asarray(X_val_pre,dtype=np.float32); self.y_val=np.asarray(y_val,dtype=np.float32); self.y_transformer=y_transformer; self.name=name; self.every_k=max(1,int(every_k))
+    def on_epoch_end(self, net, **kwargs):
+        epoch=len(net.history)
+        if (epoch%self.every_k)!=0: net.history[-1][self.name]=net.history[-2].get(self.name,np.nan) if epoch>1 else np.nan; return
+        y_pred=net.predict(self.X_val_pre).astype(np.float32)
+        if self.y_transformer is not None: y_pred=self.y_transformer.inverse_transform(y_pred)
+        err=np.sqrt(np.mean((self.y_val-y_pred)**2,axis=0))
+        net.history[-1][self.name]=float(np.mean(err))
+
+class TrainRMSELogger(Callback):
+    def __init__(self,X_tr_pre,y_tr,y_transformer=None,name='train_rmse_orig',every_k=10):
+        self.X_tr_pre=np.asarray(X_tr_pre,dtype=np.float32); self.y_tr=np.asarray(y_tr,dtype=np.float32); self.y_transformer=y_transformer; self.name=name; self.every_k=max(1,int(every_k))
+    def on_epoch_end(self,net,**kwargs):
+        epoch=len(net.history)
+        if (epoch%self.every_k)!=0:
+            net.history[-1][self.name]=net.history[-2].get(self.name,np.nan) if epoch>1 else np.nan; return
+        y_pred=net.predict(self.X_tr_pre).astype(np.float32)
+        if self.y_transformer is not None: y_pred=self.y_transformer.inverse_transform(y_pred)
+        err=np.sqrt(np.mean((self.y_tr-y_pred)**2,axis=0)); net.history[-1][self.name]=float(np.mean(err))
+
+
 # ------------------------- Hyperparameter search -------------------------
 def halving_search(pipe, 
                 Xtr, 
@@ -229,7 +253,8 @@ def halving_search(pipe,
                                 n_jobs=n_jobs, 
                                 verbose=verbose, 
                                 refit=True)
-    search.fit(Xtr.astype("float32"), Ytr.astype("float32")); return search
+    search.fit(Xtr.astype("float32"), Ytr.astype("float32"))
+    return search, cv
 
 def best_from_search(search):
     """
@@ -263,24 +288,91 @@ def _get_skorch_net(est):
         if hasattr(reg, 'regressor_') and hasattr(reg.regressor_, 'history') and reg.regressor_.history is not None: return reg.regressor_
     return None
 
-def plot_learning_curves(est, metric='valid_loss', save_filename=None):
+
+
+def cv_learning_curves_per_epoch(pipe_template,X,Y,kf,*,every_k=10,max_epochs_cv=None,early_stop_patience_cv=None,weight_decay_cv=None,batch_size_cv=None,seed=42):
+    np.random.seed(seed); torch.manual_seed(seed)
+    X=np.asarray(X,dtype=np.float32); Y=np.asarray(Y,dtype=np.float32)
+    fold_train_rmse=[]; fold_cv_rmse=[]
+    for tr,va in kf.split(X,Y):
+        xderiv=clone(pipe_template.named_steps['xderiv']); xscale=clone(pipe_template.named_steps['xscale'])
+        Xtr_pre=xscale.fit_transform(xderiv.fit_transform(X[tr])); Xva_pre=xscale.transform(xderiv.transform(X[va]))
+        ytf=SafeStandardScaler().fit(Y[tr]); Ztr=ytf.transform(Y[tr])
+        net_tmpl=pipe_template.named_steps['reg'].regressor
+        net=net_tmpl.__class__(module=net_tmpl.module,**{k:v for k,v in net_tmpl.get_params().items() if k!='module'})
+        if max_epochs_cv is not None: net.set_params(max_epochs=int(max_epochs_cv))
+        if batch_size_cv is not None: net.set_params(batch_size=int(batch_size_cv))
+        if weight_decay_cv is not None: net.set_params(optimizer=optim.Adam,optimizer__weight_decay=float(weight_decay_cv))
+        cbs=list(net.callbacks) if net.callbacks is not None else []
+        if early_stop_patience_cv is not None:
+            cbs=[cb for cb in cbs if not isinstance(cb,EarlyStopping)]
+            cbs.append(EarlyStopping(monitor='valid_loss',patience=int(early_stop_patience_cv),load_best=True))
+        cbs.append(TrainRMSELogger(X_tr_pre=Xtr_pre,y_tr=Y[tr],y_transformer=ytf,name='train_rmse_orig',every_k=every_k))
+        cbs.append(CVFoldScorer(X_val_pre=Xva_pre,y_val=Y[va],y_transformer=ytf,name='cv_rmse',every_k=every_k))
+        net.set_params(callbacks=cbs)
+        net.fit(Xtr_pre,Ztr)
+        hist=net.history
+        tr_rmse=np.array([row.get('train_rmse_orig',np.nan) for row in hist],dtype=float)
+        cv_rmse=np.array([row.get('cv_rmse',np.nan) for row in hist],dtype=float)
+        fold_train_rmse.append(tr_rmse); fold_cv_rmse.append(cv_rmse)
+    min_len=int(min(len(a) for a in fold_train_rmse))
+    T=np.arange(1,min_len+1)
+    train_mat=np.stack([a[:min_len] for a in fold_train_rmse],axis=0); cv_mat=np.stack([a[:min_len] for a in fold_cv_rmse],axis=0)
+    return dict(epochs=T,train_mean=train_mat.mean(0),train_std=train_mat.std(0),cv_mean=cv_mat.mean(0),cv_std=cv_mat.std(0))
+
+
+def plot_cv_learning_curves(curves, save_filename=None):
+    T = curves['epochs']
+    train_mean, train_std = curves['train_mean'], curves['train_std']
+    cv_mean, cv_std = curves['cv_mean'], curves['cv_std']
+    plt.figure(figsize=(7,5))
+    plt.plot(T, train_mean, label='Train RMSE (mean)', marker='o', linewidth=1)
+    plt.fill_between(T, train_mean-train_std, train_mean+train_std, alpha=0.2)
+    plt.plot(T, cv_mean, label='CV RMSE (mean)', marker='s', linewidth=1)
+    plt.fill_between(T, cv_mean-cv_std, cv_mean+cv_std, alpha=0.2)
+    plt.xlabel('Epoch'); plt.ylabel('RMSE')
+    plt.title('Cross-validated learning curves')
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    if save_filename: plt.savefig(save_filename, dpi=300, bbox_inches='tight'); plt.close()
+    else: plt.show()
+
+
+
+def plot_holdout_learning_curves(est, metric='valid_loss', save_filename=None):
     """
-    Plot train/valid MSE and RMSE vs epoch from a fitted skorch net (or pipeline containing it).
+    Plot train vs validation RMSE (from the internal validation split) per epoch.
+    Notes
+    -----
+    - 'train_loss' is computed on the training portion of the data each epoch.
+    - 'valid_loss' is computed on a single hold-out validation split 
+    (defined by skorch's ValidSplit), NOT full cross-validation.
+    - If cross-validated errors are desired, they must be computed separately
+    outside of skorch's history.
     """
     net = _get_skorch_net(est)
-    if net is None: print('No fitted skorch net found.'); return
+    if net is None:
+        print('No fitted skorch net found.')
+        return
     hist = net.history
-    if len(hist) == 0: print('History is empty. Did training run?'); return
-    # 
+    if len(hist) == 0:
+        print('History is empty. Did training run?')
+        return
+    #
     epochs = list(range(1, len(hist) + 1))
     train_mse = np.array(hist[:, 'train_loss'], dtype=float)
     valid_mse = None
-    if 'valid_loss' in hist[0] and hist[:, 'valid_loss'] is not None: valid_mse = np.array(hist[:, 'valid_loss'], dtype=float)
-    # 
-    plt.figure(figsize=(7, 5)); plt.plot(epochs, np.sqrt(train_mse), label='Train RMSE', marker='o', linewidth=1)
-    if valid_mse is not None: plt.plot(epochs, np.sqrt(valid_mse), label='Valid RMSE', marker='s', linewidth=1)
-    plt.xlabel('Epoch'); plt.ylabel('RMSE')
-    plt.title('Learning Curves (RMSE)')
+    if 'valid_loss' in hist[0] and hist[:, 'valid_loss'] is not None:
+        valid_mse = np.array(hist[:, 'valid_loss'], dtype=float)
+    #
+    plt.figure(figsize=(7, 5))
+    plt.plot(epochs, np.sqrt(train_mse), label='Train RMSE', marker='o', linewidth=1)
+    if valid_mse is not None:
+        plt.plot(epochs, np.sqrt(valid_mse), label='Validation RMSE (hold-out)', marker='s', linewidth=1)
+    plt.xlabel('Epoch')
+    plt.ylabel('RMSE')
+    plt.title('Learning Curves (Train vs Hold-out Validation)')
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.tight_layout()
@@ -289,7 +381,6 @@ def plot_learning_curves(est, metric='valid_loss', save_filename=None):
         plt.close()
     else:
         plt.show()
-
 # ------------------------- CV landscape plots -------------------------
 def _rmsep_array(search):
     res = search.cv_results_; rmsep = np.sqrt(-np.array(res['mean_test_score'], dtype=float)); return res, rmsep
@@ -341,37 +432,46 @@ def plot_all_param_pairs(search, param_dist, aggregate="min", cmap_name="viridis
 
 
 # ------------------------- High-level workflows -------------------------
-def search_then_refit(Xtr, Ytr, Xts, Yts, input_len, n_targets, param_dist, halving_cfg=None, device=device, clip_to=(0.0, 100.0)):
-    """
-    End-to-end: build pipeline → halving search → report train/test RMSE → return best pipeline.
-    """
-    net = make_skorch_net(input_len=input_len, n_targets=n_targets, device=device)
-    pipe = make_pipeline(input_len, n_targets, net=net, x_deriv_n=1)
-    if halving_cfg is None: 
-        halving_cfg = dict(min_resources=40, max_resources=320, factor=3, cv_splits=10, scoring="neg_mean_squared_error", n_jobs=-1, verbose=2, random_state=42)
-    # 
-    search = halving_search(pipe, Xtr, Ytr, param_dist, **halving_cfg)
-    best_params, best_rmsep = best_from_search(search)
-    print("Best params:", best_params)
-    print("Best CV RMSEP:", best_rmsep)
-    # 
-    best_pipe = search.best_estimator_
-    rmse_tr, rmse_ts, Ytr_pred, Yts_pred = evaluate_pipeline(best_pipe, Xtr, Ytr, Xts, Yts, clip_to=clip_to)
-    # 
-    print("Train RMSE per target:", rmse_tr); print("Test RMSE per target:", rmse_ts)
-    net_fit = best_pipe.named_steps["reg"].regressor_; n_epochs = len(net_fit.history); print("Refit epochs:", n_epochs)
-    if 'valid_loss' in net_fit.history[0]: best_epoch = int(np.argmin(net_fit.history[:, 'valid_loss']) + 1); print("Best epoch (by valid_loss):", best_epoch)
-    return best_pipe, dict(best_params=best_params, best_cv_rmsep=best_rmsep, train_rmse=rmse_tr, test_rmse=rmse_ts)
 
-def refit_with_known_params(Xtr, Ytr, Xts, Yts, input_len, n_targets, best_params, device=device, clip_to=(0.0, 100.0)):
+def search_then_refit(Xtr,Ytr,Xts,Yts,input_len,n_targets,param_dist,halving_cfg=None,device=device,clip_to=(0.0,100.0),compute_cv_curves=False,every_k=5):
     """
-    Refit the pipeline directly from known best hyperparameters.
+    End-to-end: build pipeline → halving search → return best pipeline.
     """
-    net = make_skorch_net(input_len=input_len, n_targets=n_targets, device=device)
-    pipe = make_pipeline(input_len, n_targets, net=net, x_deriv_n=best_params.get("xderiv__n", 1))
-    pipe.set_params(**best_params); pipe.fit(Xtr.astype("float32"), Ytr.astype("float32"))
-    rmse_tr, rmse_ts, Ytr_pred, Yts_pred = evaluate_pipeline(pipe, Xtr, Ytr, Xts, Yts, clip_to=clip_to)
-    print("Train RMSE per target:", rmse_tr); print("Test RMSE per target:", rmse_ts)
-    net_fit = pipe.named_steps["reg"].regressor_; n_epochs = len(net_fit.history); print("Refit epochs:", n_epochs)
-    if 'valid_loss' in net_fit.history[0]: best_epoch = int(np.argmin(net_fit.history[:, 'valid_loss']) + 1); print("Best epoch (by valid_loss):", best_epoch)
-    return pipe, dict(train_rmse=rmse_tr, test_rmse=rmse_ts)
+    net=make_skorch_net(input_len=input_len,n_targets=n_targets,device=device)
+    pipe_template=make_pipeline(input_len,n_targets,net=net,x_deriv_n=1)
+    if halving_cfg is None: halving_cfg=dict(min_resources=40,max_resources=320,factor=3,cv_splits=10,scoring="neg_mean_squared_error",n_jobs=-1,verbose=2,random_state=42)
+    search,cv=halving_search(pipe_template,Xtr,Ytr,param_dist,**halving_cfg)
+    best_params,best_rmsep=best_from_search(search)
+    print("Best params:",best_params); print("Best CV RMSEP:",best_rmsep)
+    best_pipe=search.best_estimator_
+    rmse_tr,rmse_ts,Ytr_pred,Yts_pred=evaluate_pipeline(best_pipe,Xtr,Ytr,Xts,Yts,clip_to=clip_to)
+    print("Train RMSE per target:",rmse_tr); print("Test RMSE per target:",rmse_ts)
+    net_fit=best_pipe.named_steps["reg"].regressor_; n_epochs=len(net_fit.history); print("Refit epochs:",n_epochs)
+    if 'valid_loss' in net_fit.history[0]: best_epoch=int(np.argmin(net_fit.history[:,'valid_loss'])+1); print("Best epoch (by valid_loss):",best_epoch)
+    cv_curves=None
+    if compute_cv_curves:
+        tmpl=make_pipeline(input_len,n_targets,net=make_skorch_net(input_len=input_len,n_targets=n_targets,device=device),x_deriv_n=best_params.get("xderiv__n",1))
+        tmpl.set_params(**best_params)
+        cv_curves=cv_learning_curves_per_epoch(tmpl,Xtr,Ytr,kf=cv,every_k=every_k)
+    return best_pipe,dict(best_params=best_params,best_cv_rmsep=best_rmsep,train_rmse=rmse_tr,test_rmse=rmse_ts),cv_curves
+
+def refit_with_known_params(Xtr,Ytr,Xts,Yts,input_len,n_targets,best_params,halving_cfg=None,device=device,clip_to=(0.0,100.0),compute_cv_curves=True,every_k=5,cv_splits=10,cv_seed=42):
+    """
+    Refit the pipeline directly from known best hyperparameters, and compute CV per-epoch curves on matching KFold.
+    """
+    if halving_cfg is None: halving_cfg=dict(min_resources=40,max_resources=320,factor=3,cv_splits=cv_splits,scoring="neg_mean_squared_error",n_jobs=-1,verbose=2,random_state=cv_seed)
+    cv_curves=None
+    if compute_cv_curves:
+        cv=KFold(n_splits=halving_cfg['cv_splits'],shuffle=True,random_state=halving_cfg['random_state'])
+        tmpl=make_pipeline(input_len,n_targets,net=make_skorch_net(input_len=input_len,n_targets=n_targets,device=device),x_deriv_n=best_params.get("xderiv__n",1))
+        tmpl.set_params(**best_params)
+        cv_curves=cv_learning_curves_per_epoch(tmpl,Xtr,Ytr,kf=cv,every_k=every_k)
+    net_final=make_skorch_net(input_len=input_len,n_targets=n_targets,device=device)
+    pipe=make_pipeline(input_len,n_targets,net=net_final,x_deriv_n=best_params.get("xderiv__n",1))
+    pipe.set_params(**best_params)
+    pipe.fit(Xtr.astype("float32"),Ytr.astype("float32"))
+    rmse_tr,rmse_ts,Ytr_pred,Yts_pred=evaluate_pipeline(pipe,Xtr,Ytr,Xts,Yts,clip_to=clip_to)
+    print("Train RMSE per target:",rmse_tr); print("Test RMSE per target:",rmse_ts)
+    net_fit=pipe.named_steps["reg"].regressor_; n_epochs=len(net_fit.history); print("Refit epochs:",n_epochs)
+    if 'valid_loss' in net_fit.history[0]: best_epoch=int(np.argmin(net_fit.history[:,'valid_loss'])+1); print("Best epoch (by valid_loss):",best_epoch)
+    return pipe,dict(train_rmse=rmse_tr,test_rmse=rmse_ts),cv_curves

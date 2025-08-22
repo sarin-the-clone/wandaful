@@ -9,6 +9,7 @@ import os
 import argparse
 import numpy as np
 from scipy.io import loadmat
+# from sklearn.model_selection import KFold
 from sklearn.model_selection import train_test_split
 import matplotlib.pyplot as plt
 import torch
@@ -16,7 +17,8 @@ import torch
 from modeling import (
     search_then_refit,
     refit_with_known_params,
-    plot_learning_curves,
+    plot_cv_learning_curves,
+    plot_holdout_learning_curves,
     plot_all_param_pairs,
     evaluate_pipeline
 )
@@ -24,24 +26,34 @@ from modeling import (
 # Default parameter grid
 DEFAULT_PARAM_GRID = {
     "xderiv__n": [1],
-    "reg__regressor__module__d_model": [16, 32],
-    "reg__regressor__module__nhead": [2, 4],
-    "reg__regressor__module__num_layers": [2, 3, 4],
-    "reg__regressor__module__dim_feedforward": [32, 64, 128],
+    "reg__regressor__module__d_model": [16, 32, 64],
+    "reg__regressor__module__nhead": [2, 4, 8, 16, 32],
+    "reg__regressor__module__num_layers": [2, 3, 4, 5, 6],
+    "reg__regressor__module__dim_feedforward": [32, 64, 128, 256],
     "reg__regressor__module__dropout": [0.1, 0.2, 0.3],
     "reg__regressor__lr": [5e-4, 1e-3],
-    "reg__regressor__batch_size": [8, 16, 32],
+    "reg__regressor__batch_size": [8, 16, 32, 64],
 }
 
 # Default best parameters (from prior search)
+# DEFAULT_BEST_PARAMS = {
+#     'reg__regressor__lr': 0.001,
+#     'reg__regressor__module__d_model': 32,
+#     'reg__regressor__module__dim_feedforward': 64,
+#     'reg__regressor__module__dropout': 0.1,
+#     'reg__regressor__module__nhead': 2,
+#     'reg__regressor__module__num_layers': 3,
+#     'reg__regressor__batch_size': 8,
+#     'xderiv__n': 1,
+# }
 DEFAULT_BEST_PARAMS = {
     'reg__regressor__lr': 0.001,
     'reg__regressor__module__d_model': 32,
     'reg__regressor__module__dim_feedforward': 64,
     'reg__regressor__module__dropout': 0.1,
-    'reg__regressor__module__nhead': 2,
+    'reg__regressor__module__nhead': 16,
     'reg__regressor__module__num_layers': 3,
-    'reg__regressor__batch_size': 8,
+    'reg__regressor__batch_size': 16,
     'xderiv__n': 1,
 }
 
@@ -63,10 +75,11 @@ def load_matlab_dataset_raw(path="./DatasetWanda.mat"):
     Y = np.vstack((Ytr, Yts))
     # 
     # Filter out High Y1 
-    if True:
-        mask = Y[:, 1] < 95
-        X = X[mask]
-        Y = Y[mask]
+    if False:
+        # Remove 100% Y1 samples *in mixture*, but keep pure 100% Y1
+        mask = (Y[:, 1] > 99) & ((Y[:, 0] > 0) | (Y[:, 2] > 0))
+        X = X[~mask]
+        Y = Y[~mask]
     # 
     # Filter out concentration 50 for Y1 and Y2
     if False:
@@ -74,6 +87,13 @@ def load_matlab_dataset_raw(path="./DatasetWanda.mat"):
         X = X[mask]
         Y = Y[mask]
     # 
+    if True:
+        id2remove =[6,68,70,71,72, 39,122,124] 
+        X = np.delete(X,id2remove,axis=0)
+        Y = np.delete(Y,id2remove,axis=0)
+        # X=X[Y[:,0]==0] 
+        # Y=Y[Y[:,0]==0] 
+    #     
     return X.astype("float32"), Y.astype("float32")
 
 def split_data(X, Y, test_size=0.3, random_state=10, stratify=True, bins=(-np.inf, 40, 80, np.inf)):
@@ -84,13 +104,15 @@ def split_data(X, Y, test_size=0.3, random_state=10, stratify=True, bins=(-np.in
     labels = None
     if stratify:
         edges = np.array(bins, dtype=np.float32)
+        n_bins = len(bins) - 1 
+        # 
         Y_binned = np.digitize(Y, edges) - 1
         # 
         # 3 targets assumed; if you may change this, generalize the base multipliers
         if Y_binned.shape[1] != 3:
             raise ValueError("split_data(stratify=True) expects Y to have 3 columns.")
         # 
-        labels = Y_binned[:, 0] * 16 + Y_binned[:, 1] * 4 + Y_binned[:, 2]
+        labels = Y_binned[:, 1] * (n_bins**2) + Y_binned[:, 2] * n_bins + Y_binned[:, 0]
     # 
     Xtr, Xts, Ytr, Yts = train_test_split(X, Y, test_size=test_size, stratify=labels, random_state=random_state)
     return Xtr, Ytr, Xts, Yts
@@ -143,6 +165,7 @@ def plot_residuals_grid(Y_true, Y_pred, title_prefix="Residuals", save_filename=
     # 
     for k in range(Y_cols):
         residuals = Y_true[:, k] - Y_pred[:, k]
+        rmse_k = float(np.sqrt(np.mean(residuals**2)))
         unique_vals = np.unique(Y_true[:, k])
         grouped = [residuals[Y_true[:, k] == val] for val in unique_vals]
         # 
@@ -161,7 +184,7 @@ def plot_residuals_grid(Y_true, Y_pred, title_prefix="Residuals", save_filename=
         ax_box.set_xticklabels([str(int(v)) for v in unique_vals], rotation=45)
         ax_box.set_xlabel(f'True Y{k+1}')
         ax_box.set_ylabel('Residual (True - Pred)')
-        ax_box.set_title(f'{title_prefix}: Residuals (Y{k+1}), σ={np.std(residuals):0.2f}')
+        ax_box.set_title(f'{title_prefix}: Residuals (Y{k+1}), rmse:{rmse_k:0.2f}')
         ax_box.grid(True, alpha=0.3)
     # 
     plt.tight_layout()
@@ -187,27 +210,44 @@ def main():
     # 
     X, Y = load_matlab_dataset_raw(args.data)
     # 
-    Xtr, Ytr, Xts, Yts = split_data(X, Y, test_size=0.3, random_state=10, stratify=args.stratify, bins=(-np.inf, 40, 80, np.inf))
+    Xtr, Ytr, Xts, Yts = split_data(X, Y, test_size=0.3, random_state=421, stratify=args.stratify, bins=(-np.inf,5, 40, np.inf))
+    # Xtr, Ytr, Xts, Yts = split_data(X, Y, test_size=0.2, random_state=32, stratify=None, bins=(-np.inf, 60, np.inf))
     input_len, n_targets = Xtr.shape[1], Ytr.shape[1]
+    #
+    cv_splits = 10
+    random_state = 42
+    halving_cfg=dict(min_resources=40,max_resources=320,factor=3,cv_splits=cv_splits,scoring="neg_mean_squared_error",n_jobs=-1,verbose=2,random_state=random_state)
     # 
-    if args.search:
+    if args.search: 
         print(">>> Running hyperparameter search ...")
-        best_pipe, stats = search_then_refit(Xtr, Ytr, Xts, Yts, input_len=input_len, n_targets=n_targets, param_dist=DEFAULT_PARAM_GRID, device=args.device)
-        print("Search complete. Stats:", stats)
-        plot_learning_curves(best_pipe)
+        best_pipe,stats,cv_curves=search_then_refit(Xtr,Ytr,Xts,Yts,input_len=input_len,n_targets=n_targets,param_dist=DEFAULT_PARAM_GRID,halving_cfg=halving_cfg,device=args.device,compute_cv_curves=False)
+        print("Search complete. Stats:",stats)
     else:
         print(">>> Refit with known best parameters ...")
-        best_pipe, stats = refit_with_known_params(Xtr, Ytr, Xts, Yts, input_len=input_len, n_targets=n_targets, best_params=DEFAULT_BEST_PARAMS, device=args.device)
-        print("Refit complete. Stats:", stats)
+        best_pipe,stats,cv_curves=refit_with_known_params(Xtr,Ytr,Xts,Yts,
+                                                        input_len=input_len,
+                                                        n_targets=n_targets,
+                                                        best_params=DEFAULT_BEST_PARAMS,
+                                                        device=args.device,
+                                                        compute_cv_curves=False,
+                                                        every_k=1,
+                                                        cv_splits=cv_splits,
+                                                        cv_seed=random_state)
+        if cv_curves is not None: plot_cv_learning_curves(cv_curves,save_filename=output_dir+"CV RMSE curves.jpg")
+        print("Refit complete. Stats:",stats)
     # 
     print_used_hparams(best_pipe)
     rmse_tr, rmse_ts, Ytr_pred, Yts_pred = evaluate_pipeline(best_pipe, Xtr, Ytr, Xts, Yts, clip_to=(0.0, 100.0))
     print("Train RMSE per target:", rmse_tr)
     print("Test RMSE per target:", rmse_ts)
     # 
-    plot_learning_curves(best_pipe, save_filename=output_dir+"Cross validation RMSEP curves"+".jpg" )
-    plot_residuals_grid(Ytr, Ytr_pred, title_prefix="Train", save_filename=output_dir+"Prediction and Residuals for trainning set"+".jpg" )
+    plot_holdout_learning_curves(best_pipe, save_filename=output_dir+"train vs hold-out RMSE curves"+".jpg" )
+    plot_residuals_grid(Ytr, Ytr_pred, title_prefix="Train", save_filename=output_dir+"Prediction and Residuals for training set"+".jpg" )
     plot_residuals_grid(Yts, Yts_pred, title_prefix="Test", save_filename=output_dir+"Prediction and Residuals for test set "+".jpg" )
+    #
+    print("Size training set", Xtr.shape[0])
+    print("Size test set", Xts.shape[0])
+
 
 
 if __name__ == "__main__":
