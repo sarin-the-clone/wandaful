@@ -1,0 +1,7 @@
+scheme,compound,test_rmse,sd,partitions
+5-fold group,DCF,14.327945995330811,0.4433078702478609,10
+5-fold group,UA,35.22288017272949,0.7414776634098055,10
+5-fold group,AA,21.899929809570313,0.9240633881627037,10
+leave-one-composition-out,DCF,13.203889846801758,0.0,1
+leave-one-composition-out,UA,35.18379211425781,0.0,1
+leave-one-composition-out,AA,22.38442611694336,0.0,1

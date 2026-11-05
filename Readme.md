@@ -1,162 +1,71 @@
-# Transformer-based Regression on 1D spectra
+# Simultaneous DCF, UA and AA quantification from DPV spectra
 
-This repo trains a 1D Transformer to predict target concentrations of 3 chemical compounds from measured spectra.  
-It supports:
+Code and results for the manuscript "Simultaneous electrochemical detection of diclofenac, ascorbic acid, and uric acid using machine learning-assisted analysis of voltammetric fingerprints". PLSR-SVR is the main model, and a small 1D Transformer (ANN) is the comparison in the Appendix.
 
-- **Refit with known best hyper-parameters** (default; fastest)
-- **Hyperparameter search** via `HalvingRandomSearchCV` (opt-in)
+## Design
 
-Outputs include learning curves and residual plots saved to `./Output/`.
+- **Data:** the 148 distinct DPV profiles in `DatasetWanda.mat`, from 48 compositions (15 single-compound, 20 binary and 13 ternary), from 0.05 to 0.70 V in 66 points. The first five points (0 to 0.04 V) are excluded, exact copies are dropped and all outliers are kept.
+- **Main result:** 5-fold group cross-validation, repeated on 10 random fold assignments, so all replicates of a composition are held out together.
+- **Inner 5-fold group cross-validation:** chooses only the number of PLS components or ANN epochs. The ANN capacity is fixed, with no hyperparameter search.
+- **Also computed:** leave-one-composition-out on the same design, which the learning curves also use, and peak alignment as a tested variant. Alignment is not used in the manuscript. `peak_alignment.py` is a recreation of a lost original, so its settings are this recreation's choices.
+- **Scoring:** predictions are clipped to 0-100 µM, the calibrated range.
 
----
+## Files
 
-## Repo structure
+| File | Purpose |
+|---|---|
+| `shared.py` | Data loading, fold assignments and scoring, shared by both models |
+| `modeling.py` | The Transformer and its preprocessing |
+| `peak_alignment.py` | Reference-guided peak alignment, not used in the manuscript |
+| `run_plsr_svr.py` | PLSR-SVR results, saved to `Output/PLSR-SVR/` |
+| `run_ann.py` | ANN results, saved to `Output/ANN/` |
+| `run_predictions.py` | Held-out predictions of both models, saved to `Output/Predictions/` |
+| `run_summary.py` | The numbers reported in the manuscript, from the saved predictions, saved to `Output/Summary.json` |
+| `run_tuning_curves.py` | Error against PLS components and epochs, saved to `Output/Tuning curves/` |
+| `run_learning_curve.py` | Error against the number of training compositions, saved to `Output/Learning curves/` |
+| `make_figures.py` | All figures, saved to `Output/Figures/` |
 
-```
-.
-├─ modeling.py        # Model/pipeline builders, search helpers, plotting
-├─ run_wanda.py       # CLI entrypoint (loads data, trains, saves figures)
-├─ DatasetWanda.mat   # (you provide) MATLAB data file
-└─ Output/            # created on first run; figures saved here
-```
+Add `--align` to `run_plsr_svr.py` or `run_ann.py` for the alignment variant, saved in an `alignment/` subfolder.
 
----
+## Figures
 
-## Requirements
+| File in `Output/Figures/` | In the manuscript |
+|---|---|
+| `Workflow scheme.png` | Scheme 1 |
+| `Spectra grids.png` | Figure 2 |
+| `Predictions PLSR-SVR.png` | Figure 3 |
+| `Error curve PLSR-SVR.png` | Figure 4 |
+| `Extra samples PLSR-SVR.png` | Figure 5 |
+| `Predictions ANN.png` | Figure A1 |
+| `Error curve ANN.png` | Figure A2 |
+| `Peak alignment steps.png`, `Peak alignment problems.png` | Not used |
 
-- Python 3.9+ recommended
-- Packages used in this project:
+Figure 1, the calibration of the single compounds, is not made here.
 
-```python
-math
-numpy
-torch
-torch.nn
-torch.optim
-matplotlib
-skorch
-scikit-learn
-scipy
-itertools
-os
-argparse
-```
-
----
-
-## Installation
-
-### > Option 1: Install with pip
+## Reproducing the results
 
 ```bash
-python -m venv your_venv
-source your_venv/bin/activate   # Windows: .venv\\Scripts\\activate
-pip install --upgrade pip
+pip install numpy scipy scikit-learn skorch torch matplotlib joblib
 
-# CPU PyTorch
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
-
-# Core packages
-pip install numpy scipy scikit-learn skorch matplotlib
+python run_plsr_svr.py
+python run_plsr_svr.py --align
+python run_ann.py
+python run_ann.py --align
+python run_predictions.py
+python run_summary.py
+python run_tuning_curves.py
+python run_learning_curve.py --model PLSR-SVR
+python run_learning_curve.py --model PLSR-SVR --ua-by-aa
+python run_learning_curve.py --model ANN
+python make_figures.py
 ```
 
-For **CUDA**, replace the torch install line with the matching wheel from [pytorch.org](https://pytorch.org/get-started/locally/).  
-The scripts automatically select GPU if `torch.cuda.is_available()`.
+On 24 CPU threads, each `run_ann.py` run takes about an hour, `run_predictions.py` about 15 minutes, `run_tuning_curves.py` about 10 minutes, and the ANN learning curve, with its three random draws of training compositions, about 7 hours. The other steps take seconds to a minute. The learning curve saves after each point, so an interrupted run continues when started again.
 
----
+ANN results are seeded, on one CPU thread per fit, but can change with library versions. These results used Python 3.12, numpy 2.5, scipy 1.18, scikit-learn 1.9, skorch 1.4, torch 2.15 and joblib 1.6.
 
-### > Option 2: Install with Poetry
+All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU, but the same seeds give different numbers from the CPU.
 
-```bash
-poetry init --no-interaction
+## History
 
-# Add dependencies
-poetry add torch torchvision torchaudio
-poetry add numpy scipy scikit-learn skorch matplotlib
-
-# Activate environment
-poetry shell
-```
-
-If you want GPU support, pick the CUDA-specific `torch` wheel from [pytorch.org](https://pytorch.org/get-started/locally/) and install via Poetry.
-
----
-
-### > Clone the repository
-
-```bash
-cd where_you_want_to_clone
-git clone https://github.com/sarin-the-clone/wandaful.git
-cd wanadaful
-```
----
-
-## Data
-
-Place `DatasetWanda.mat` in the project root (or pass a custom path to your dataset via `--data`).  
-Expected fields:
-
-- `Xtr[0,0]['data']`, `Xts[0,0]['data']` (2D arrays; first 5 columns are dropped)
-- `Ytr`, `Yts` (targets, 3 columns)
-
-Filtering:
-- By default, rows with `Y[:,1] >= 95` are removed (see `load_matlab_dataset_raw` in `run_wanda.py` to change).
-
-To be fixed: Dataset shouldn't come already with train and test split. Initial Train and Test are merged and splitted again in the code anyway.
-
----
-
-
-## Quick start
-
-### Note :
-Remember to activate your virtual environment if it is not already the case :
-```bash
-source your_venv/bin/activate
-```
-
-### 1) Refit with known best hyper-parameters (default)
-
-```bash
-python run_wanda.py 
-```
-or
-```bash
-python run_wanda.py --data ./DatasetWanda.mat
-```
-### 2) Run hyperparameter search (slower)
-
-```bash
-poetry run python run_wanda.py --search --data ./DatasetWanda.mat
-```
-
----
-### 3) Custom hyperparameters
-***1) Refit with known best hyper-parameters*** and ***2) Run hyperparameter search*** can run with specific hyperparameter values or hyperparameter grid by modifying DEFAULT_BEST_PARAMS or DEFAULT_PARAM_GRID in run_wanda.py
-
-
-## CLI
-
-```bash
-python run_wanda.py [--search] [--data PATH] [--device {cpu,cuda}] [--no-stratify]
-```
-
-- `--search` → run `HalvingRandomSearchCV`. Omit to just refit with known best parameters.  
-- `--data PATH` → path to `.mat` file (default: `./DatasetWanda.mat`).  
-- `--device` → default: `cuda` if available, else `cpu`.  
-- `--no-stratify` → disable stratified train/test split (default is stratified).  
-
----
-
-## Outputs
-
-Figures saved to `./Output/`:
-
-- `Cross validation RMSEP curves.jpg`
-- `Prediction and Residuals for trainning set.jpg`
-- `Prediction and Residuals for test set .jpg`
-
-Console logs include hyper-parameters used and RMSE per target.
-
----
-
+The first draft's pipeline, including the hyperparameter search and the row-level split, is in git at commit `3841497`.
