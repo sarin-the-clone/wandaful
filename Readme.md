@@ -20,14 +20,13 @@ Table S2 compares test errors for all four models. Their errors were broadly sim
 
 ## Files
 
-| Script or example | Purpose |
+| File | Purpose |
 |---|---|
 | `shared.py` | Data loading, composition-grouped folds and scoring for all four models |
 | `modeling.py` | The Transformer and its preprocessing |
 | `peak_alignment.py` | Reference-guided peak alignment for the separate alignment tests |
 | `run_plsr_svr.py` | PLSR-SVR results, saved to `Output/PLSR-SVR/` |
 | `run_plsr.py` | Plain PLSR results, saved to `Output/PLSR/` |
-| [Standalone SVR example](#standalone-svr) | Reproduces the standalone SVR comparison in Table S2 and the leave-one-composition-out result |
 | `run_ann.py` | ANN results, saved to `Output/ANN/` |
 | `run_predictions.py` | Held-out predictions of PLSR–SVR, plain PLSR and the ANN, saved to `Output/Predictions/` |
 | `run_summary.py` | Scores, residual summaries and paired comparisons for PLSR–SVR, plain PLSR and the ANN from saved predictions, written to `Output/Summary.json` |
@@ -83,7 +82,7 @@ ANN results are seeded, on one CPU thread per fit, but can change with library v
 
 All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU, but the same seeds give different numbers from the CPU.
 
-## Standalone SVR
+### Standalone SVR
 
 With the dependencies installed and a local copy of `DatasetWanda.mat`, run this Python example from the repository root. It uses the same derivative, training-fold scaling, fold assignments and scoring functions as the PLS models. The printed RMSEs are in µM, in DCF, UA and AA order.
 
