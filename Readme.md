@@ -87,7 +87,7 @@ On 24 CPU threads, each `run_ann.py` run takes about an hour, `run_predictions.p
 
 ANN results are seeded, on one CPU thread per fit, but can change with library versions. These results used Python 3.12, numpy 2.5, scipy 1.18, scikit-learn 1.9, skorch 1.4, torch 2.15 and joblib 1.6.
 
-All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU, but the same seeds give different numbers from the CPU.
+All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU.
 
 ## History
 
