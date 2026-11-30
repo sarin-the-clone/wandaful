@@ -27,6 +27,7 @@ Table S2 compares test errors for all four models. Their errors were broadly sim
 | `peak_alignment.py` | Reference-guided peak alignment for the separate alignment tests |
 | `run_plsr_svr.py` | PLSR-SVR results, saved to `Output/PLSR-SVR/` |
 | `run_plsr.py` | Plain PLSR results, saved to `Output/PLSR/` |
+| `run_svr.py` | Standalone RBF–SVR test RMSE for repeated five-fold and leave-one-composition-out validation, saved to `Output/SVR/` |
 | `run_ann.py` | ANN results, saved to `Output/ANN/` |
 | `run_predictions.py` | Held-out predictions of PLSR–SVR, plain PLSR and the ANN, saved to `Output/Predictions/` |
 | `run_summary.py` | Scores, residual summaries and paired comparisons for PLSR–SVR, plain PLSR and the ANN from saved predictions, written to `Output/Summary.json` |
@@ -62,14 +63,20 @@ The public repository contains analysis code, figures and saved model outputs. R
 ```bash
 pip install numpy scipy scikit-learn skorch torch matplotlib joblib
 
+# Fit and evaluate the four calibration models
 python run_plsr_svr.py
-python run_plsr_svr.py --align
 python run_plsr.py
+python run_svr.py
 python run_ann.py
+
+# Run the peak-alignment variants used by the prediction summary
+python run_plsr_svr.py --align
 python run_ann.py --align
 python run_predictions.py
 python run_summary.py
 python run_tuning_curves.py
+
+# Calculate error as the number of training compositions increases
 python run_learning_curve.py --model PLSR-SVR
 python run_learning_curve.py --model PLSR-SVR --ua-by-aa
 python run_learning_curve.py --model ANN
@@ -81,46 +88,6 @@ On 24 CPU threads, each `run_ann.py` run takes about an hour, `run_predictions.p
 ANN results are seeded, on one CPU thread per fit, but can change with library versions. These results used Python 3.12, numpy 2.5, scipy 1.18, scikit-learn 1.9, skorch 1.4, torch 2.15 and joblib 1.6.
 
 All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU, but the same seeds give different numbers from the CPU.
-
-### Standalone SVR
-
-With the dependencies installed and a local copy of `DatasetWanda.mat`, run this Python example from the repository root. It uses the same derivative, training-fold scaling, fold assignments and scoring functions as the PLS models. The printed RMSEs are in µM, in DCF, UA and AA order.
-
-```python
-import numpy as np
-from sklearn.base import clone
-from sklearn.compose import TransformedTargetRegressor
-from sklearn.multioutput import MultiOutputRegressor
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVR
-
-from run_plsr import NthDerivative, SafeStandardScaler
-from shared import group_kfold_sets, held_out_sets, load_spectra, pooled_predictions, score
-
-X, Y, _ = load_spectra("DatasetWanda.mat")
-model = make_pipeline(
-    NthDerivative(n=1),
-    StandardScaler(),
-    TransformedTargetRegressor(
-        regressor=MultiOutputRegressor(SVR(kernel="rbf")),
-        transformer=SafeStandardScaler(),
-        check_inverse=False,
-    ),
-)
-
-def held_out_rmse(folds):
-    predictions = []
-    for train, test in folds:
-        fitted = clone(model).fit(X[train], Y[train])
-        predictions.append(fitted.predict(X[test]))
-    return score(Y, pooled_predictions(Y, folds, predictions))
-
-repeated = np.array([held_out_rmse(group_kfold_sets(Y, seed)) for seed in range(10)])
-print("Five-fold mean:", repeated.mean(axis=0).round(1))
-print("Five-fold SD:", repeated.std(axis=0).round(1))
-print("Leave-one-composition-out:", held_out_rmse(held_out_sets(Y)).round(1))
-```
 
 ## History
 
