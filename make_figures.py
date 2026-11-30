@@ -1,13 +1,12 @@
 # make_figures.py
 # Description: Manuscript figures on the 148 spectra: the workflow scheme, the three concentration grids of raw spectra, and examples of where peak alignment is problematic.
-#              The grids keep the layout and colours of the figure sent to Wanda on 2025-08-22, with compound names and larger labels.
+#              The three concentration grids use tall cells on a portrait page to show peak and shoulder shapes.
 #              Sizes assume the figures are reduced to about 18 cm wide in print.
 #              The alignment example fits its reference peaks on all 148 spectra for illustration; model runs fit them on training data only.
 #              The prediction figures keep the layout and colours of the first draft, for the main design: repeated 5-fold without alignment.
 #              The error curves show error against PLS components or epochs.
-#              They need the saved results of run_predictions.py and run_tuning_curves.py.
-#              The error curves are drawn on one scale for both models, once both runs are finished.
-# Usage: python make_figures.py [--data PATH]
+#              They need the saved predictions from run_predictions.py or run_plsr.py and the results of run_tuning_curves.py.
+# Usage: python make_figures.py [--data PATH] [--model {PLSR-SVR,ANN,PLSR}]
 
 import argparse
 import json
@@ -15,30 +14,32 @@ import os
 import re
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.cm import ScalarMappable
+from matplotlib.colorbar import Colorbar
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from scipy.io import loadmat
 
-from modeling import NthDerivative
 from peak_alignment import PeakAligner, load_potentials, local_peaks
+from run_plsr import NthDerivative, PREDICTIONS as PLSR_PREDICTIONS
 from shared import KFOLD, held_out_sets, load_spectra, pooled_predictions, score
 
 OUTPUT_DIR = "./Output/Figures"
 PREDICTIONS = "./Output/Predictions/held_out_predictions.npz"
 TUNING_CURVES = "./Output/Tuning curves"
 LEARNING_CURVES = "./Output/Learning curves"
-MODELS = ["PLSR-SVR", "ANN"]
-TUNING_AXES = {"PLSR-SVR": ("Number of PLS components", [1, 5, 10, 15], 8, "components"), "ANN": ("Epochs", [1, 50, 100, 150], 0, "epochs")}
+REFERENCE_MODELS = ("PLSR-SVR", "ANN")
+MODELS = (*REFERENCE_MODELS, "PLSR")
+COMPONENT_AXIS = ("Number of PLS components", [1, 5, 10, 15], 8, "components")
+TUNING_AXES = {"PLSR-SVR": COMPONENT_AXIS, "PLSR": COMPONENT_AXIS, "ANN": ("Epochs", [1, 50, 100, 150], 0, "epochs")}
 MAIN_SETUP = f"none|{KFOLD}"
 TICK_SIZE, LABEL_SIZE, TITLE_SIZE = 15, 17, 18
 COMPOUNDS = ["DCF", "UA", "AA"]
 BIN_EDGES = [-0.5, 0.05, 5, 40, 95, 101]
 LEVEL_LABELS = {"DCF": ["0", "1", "10–25", "≈50", "100"], "UA": ["0", "2", "10–25", "≈50", "100"], "AA": ["0", "2", "10–25", "≈50", "100"]}
 COLOUR_LABELS = ["0", "1–2", "10–25", "≈50", "100"]
-LINE_COLOURS = plt.get_cmap("viridis", 5).colors
-COLOURBAR_COLOURS = ["#381050", "#495286", "#5f8d8b", "#8dc370", "#f1e75a"]
-LINE_ALPHA = 0.7
+# Keep the low-to-high purple, blue, teal, green and yellow sequence used in the text.
+LINE_COLOURS = ["#663780", "#385ba8", "#167f81", "#438b37", "#e4cf00"]
+LINE_STYLES = ["-", (0, (3, 1.5)), "-", "-", "-"]
 GRIDS = [("DCF", "UA", "AA"), ("DCF", "AA", "UA"), ("UA", "AA", "DCF")]
 CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a"]
 INK, SECONDARY, MUTED, BASELINE, SURFACE, BAND = "#0b0b0b", "#52514e", "#898781", "#c3c2b7", "#fcfcfb", "#b7b6ad"
@@ -63,50 +64,64 @@ def spectrum_labels(path, rows):
     return [re.sub(r"\s+", "", labels[i]) for i in rows]
 
 
-def save(fig, name):
+def save(fig, name, dpi=300):
     """Through a temporary file, because rewriting a file in place can leave stray bytes on a network share."""
     path = os.path.join(OUTPUT_DIR, f"{name}.png")
-    fig.savefig(path + ".tmp", format="png", dpi=300, facecolor="white", bbox_inches="tight")
+    fig.savefig(path + ".tmp", format="png", dpi=dpi, facecolor="white", bbox_inches="tight")
     os.replace(path + ".tmp", path)
     plt.close(fig)
 
 
-def draw_grid(ax, X, Y, x_scaled, y_max, column, row, colour):
-    """One axes holding a 5 by 5 table of boxes: spectra sit on each box's lower edge, all on one current scale."""
-    levels = np.digitize(Y, BIN_EDGES) - 1
-    c_index, r_index, k_index = COMPOUNDS.index(column), COMPOUNDS.index(row), COMPOUNDS.index(colour)
-    for line in range(6):
-        ax.axvline(line, color="0.75", linewidth=1.0, zorder=1)
-        ax.axhline(line, color="0.75", linewidth=1.0, zorder=1)
+def draw_grid(ax, X, levels, x_scaled, current_span, column, row, colour, letter):
+    """Draw all replicate profiles with a common potential and current scale in every cell."""
+    c_index, r_index, k_index = (COMPOUNDS.index(name) for name in (column, row, colour))
+    for boundary in range(1, 5):
+        ax.axvline(boundary, color="#c4c8cb", linewidth=0.55, zorder=0)
+        ax.axhline(boundary, color="#c4c8cb", linewidth=0.55, zorder=0)
+    for side in ax.spines.values():
+        side.set_color("#aab0b3")
+        side.set_linewidth(0.6)
     for i in np.argsort(levels[:, k_index], kind="stable"):
-        ax.plot(levels[i, c_index] + x_scaled, levels[i, r_index] + X[i] / y_max, color=LINE_COLOURS[levels[i, k_index]], alpha=LINE_ALPHA, linewidth=1.5, zorder=2)
-    ax.set_xlim(-0.25, 5.25)
-    ax.set_ylim(-0.24, 5.04)
-    ax.set_xticks(np.arange(5) + 0.5)
-    ax.set_xticklabels(LEVEL_LABELS[column], fontsize=20)
-    ax.set_yticks(np.arange(5) + 0.5)
-    ax.set_yticklabels(LEVEL_LABELS[row], fontsize=20, rotation=90, va="center")
-    ax.tick_params(length=6)
-    ax.set_xlabel(f"[{column}] / µM", fontsize=22)
-    ax.set_ylabel(f"[{row}] / µM", fontsize=22, labelpad=8)
-    ax.set_title(f"{column} × {row} (Color = {colour})", fontsize=24, pad=12)
+        group = levels[i, k_index]
+        ax.plot(levels[i, c_index] + x_scaled, levels[i, r_index] + X[i] / current_span,
+                color=LINE_COLOURS[group], linestyle=LINE_STYLES[group], linewidth=0.7,
+                alpha=0.86, solid_capstyle="round")
+    centres = np.arange(5) + 0.5
+    ax.set(xlim=(0, 5), ylim=(0, 5))
+    ax.set_xticks(centres, labels=LEVEL_LABELS[column])
+    ax.set_yticks(centres, labels=LEVEL_LABELS[row])
+    ax.tick_params(axis="both", labelsize=9.5, length=0, pad=3)
+    ax.set_xlabel(f"{column} (μM)", fontsize=10, labelpad=2)
+    ax.set_ylabel(f"{row} (μM)", fontsize=10, labelpad=5)
+    ax.set_title(f"({letter})  {column} × {row} (Color = {colour})", loc="left", fontsize=11,
+                 fontweight="bold", pad=5)
 
 
 def spectra_grids(X, Y, v):
-    """The three grids side by side with one shared colour bar, as in the 2025-08-22 figure."""
-    x_scaled = (v - v[0]) / (v[-1] - v[0])
-    y_max = X.max() * 1.25
-    fig = plt.figure(figsize=(20, 10.25), facecolor="white")
-    grid = fig.add_gridspec(1, 4, width_ratios=[1, 1, 1, 0.045], left=0.045, right=0.925, top=0.93, bottom=0.11, wspace=0.27)
-    for j, (column, row, colour) in enumerate(GRIDS):
-        draw_grid(fig.add_subplot(grid[0, j]), X, Y, x_scaled, y_max, column, row, colour)
-    bar_axes = fig.add_subplot(grid[0, 3])
-    mappable = ScalarMappable(norm=BoundaryNorm(np.arange(6), 5), cmap=ListedColormap(COLOURBAR_COLOURS))
-    bar = fig.colorbar(mappable, cax=bar_axes, ticks=np.arange(5) + 0.5)
-    bar.ax.set_yticklabels(COLOUR_LABELS, fontsize=20)
-    bar.ax.tick_params(length=6)
-    bar.set_label("Concentration of the color compound / µM", fontsize=22, labelpad=12)
-    save(fig, "Spectra grids")
+    """Two grids above one centred grid, with the same tall cell proportions in all three."""
+    levels = np.digitize(Y, BIN_EDGES) - 1
+    # Small horizontal gaps keep profiles in adjacent cells visually separate.
+    x_scaled = 0.025 + 0.95 * (v - v[0]) / (v[-1] - v[0])
+    current_span = 10 * np.ceil(X.max() / 10)
+    fig = plt.figure(figsize=(6.65, 8.20), facecolor="white")
+    grid = fig.add_gridspec(2, 4, left=0.111, right=0.982, bottom=0.107, top=0.959,
+                            hspace=0.22, wspace=0.98)
+    axes = [fig.add_subplot(grid[0, :2]), fig.add_subplot(grid[0, 2:]),
+            fig.add_subplot(grid[1, 1:3])]
+    for ax, compounds, letter in zip(axes, GRIDS, "abc"):
+        draw_grid(ax, X, levels, x_scaled, current_span, *compounds, letter)
+    # Equal-width colour segments represent the five concentration groups.
+    cmap = ListedColormap(LINE_COLOURS)
+    boundaries = np.arange(cmap.N + 1)
+    bar_ax = fig.add_axes([0.25, 0.0295, 0.50, 0.014])
+    bar = Colorbar(bar_ax, cmap=cmap, norm=BoundaryNorm(boundaries, cmap.N),
+                   orientation="horizontal", ticks=boundaries[:-1] + 0.5)
+    bar.set_ticklabels(COLOUR_LABELS)
+    bar.minorticks_off()
+    bar.ax.tick_params(length=0, pad=2, labelsize=9.5)
+    bar.ax.set_title("Concentration (μM)", fontsize=9.5, pad=3)
+    bar.outline.set_visible(False)
+    save(fig, "Spectra grids", dpi=600)
 
 
 def main_peak(spectrum, v, rel_prominence):
@@ -403,7 +418,7 @@ def workflow_scheme(X, Y, v):
 
 
 def prediction_figure(Y, P, residual_limits, name):
-    """True against predicted and residuals per level, as in the manuscript's Figure 4, with the predictions of every fold assignment.
+    """True against predicted and residuals per level, as in Figure 3, with predictions from every fold assignment.
     The RMSE in each title is the mean over the assignments, as reported; 50, 50.5 and 51 µM form one level, as in the spectra grids."""
     fig, axes = plt.subplots(3, 2, figsize=(12.5, 14), facecolor="white")
     true, predicted = np.tile(Y, (len(P), 1)), P.reshape(-1, Y.shape[1])
@@ -435,7 +450,7 @@ def prediction_figure(Y, P, residual_limits, name):
 
 
 def draw_curve(ax, x, train, held_out, xticks, markersize):
-    """Mean and SD over the folds, in the colours and markers of the manuscript's Figure 5."""
+    """Mean and SD over the folds, in the colours and markers of Figure 4."""
     ax.plot(x, train.mean(0), label="Training RMSE", marker="o", markersize=markersize, linewidth=1.2)
     ax.fill_between(x, train.mean(0) - train.std(0), train.mean(0) + train.std(0), alpha=0.2)
     ax.plot(x, held_out.mean(0), label="CV RMSE", marker="s", markersize=markersize, linewidth=1.2)
@@ -455,7 +470,7 @@ def load_tuning_curve(model):
 
 
 def common_top(curves):
-    """One upper limit for both models, so that their figures can be compared directly."""
+    """An upper limit that contains the mean and SD bands of all supplied curves."""
     return 1.05 * max(max((train.mean(0) + train.std(0)).max(), (held_out.mean(0) + held_out.std(0)).max()) for _, train, held_out in curves)
 
 
@@ -463,19 +478,18 @@ def median_chosen(model):
     """The median number of components or epochs chosen by the inner folds in the main result."""
     with open(os.path.join("./Output", model, "results.json")) as f:
         result = json.load(f)[KFOLD]
-    return int(np.median(result["chosen_components" if model == "PLSR-SVR" else "chosen_epochs"]))
+    return float(np.median(result["chosen_epochs" if model == "ANN" else "chosen_components"]))
 
 
-def curve_figure(x, train, held_out, top, name, xlabel, xticks, markersize, unit, chosen):
-    """Panel A averages the compounds, as in the manuscript's Figure 5; panels B to D show each compound on the same scale.
-    A dashed line marks the median setting chosen in the main result, which is one setting because the model uses one for all compounds."""
+def curve_figure(x, train, held_out, top, name, xlabel, xticks, markersize, marker_x, marker_label):
+    """Panel A averages compounds. Each panel marks the reference setting specified in the legend."""
     fig = plt.figure(figsize=(15, 11.5), facecolor="white")
     grid = fig.add_gridspec(2, 3, height_ratios=[1.1, 1])
     panels = [(fig.add_subplot(grid[0, :]), "Mean of the three compounds", train.mean(2), held_out.mean(2))]
     panels += [(fig.add_subplot(grid[1, k]), compound, train[:, :, k], held_out[:, :, k]) for k, compound in enumerate(COMPOUNDS)]
     for letter, (ax, title, panel_train, panel_held_out) in zip("ABCD", panels):
         draw_curve(ax, x, panel_train, panel_held_out, xticks, markersize)
-        ax.axvline(chosen, color="0.35", linestyle="--", linewidth=1.2, label=f"Median chosen in the main result: {chosen} {unit}")
+        ax.axvline(marker_x, color="0.35", linestyle="--", linewidth=1.2, label=marker_label)
         ax.set_ylim(0, top)
         ax.set_title(f"{letter}. {title}", fontsize=TITLE_SIZE, loc="left")
         ax.set_xlabel(xlabel, fontsize=LABEL_SIZE)
@@ -486,38 +500,63 @@ def curve_figure(x, train, held_out, top, name, xlabel, xticks, markersize, unit
     save(fig, name)
 
 
+def performance_figures(Y, selected_model):
+    clipped = {}
+    if os.path.exists(PREDICTIONS):
+        with np.load(PREDICTIONS) as predictions:
+            if not np.array_equal(predictions["Y"], Y):
+                raise ValueError(f"The saved predictions in {PREDICTIONS} do not cover these spectra.")
+            for model in MODELS:
+                key = f"{model}|{MAIN_SETUP}"
+                if key in predictions:
+                    clipped[model] = np.clip(predictions[key], 0.0, 100.0)
+    if selected_model in (None, "PLSR") and os.path.exists(PLSR_PREDICTIONS):
+        with np.load(PLSR_PREDICTIONS) as predictions:
+            if not np.array_equal(predictions["Y"], Y):
+                raise ValueError(f"The saved predictions in {PLSR_PREDICTIONS} do not cover these spectra.")
+            clipped["PLSR"] = np.clip(predictions[KFOLD], 0.0, 100.0)
+    if selected_model and selected_model not in clipped:
+        raise FileNotFoundError(f"No held-out predictions for {selected_model}.")
+
+    reference_residuals = [np.abs(Y - clipped[model]).max(axis=(0, 1)) for model in REFERENCE_MODELS if model in clipped]
+    for model, P in clipped.items():
+        if selected_model is None or model == selected_model:
+            limits = 1.06 * np.max([*reference_residuals, np.abs(Y - P).max(axis=(0, 1))], axis=0)
+            prediction_figure(Y, P, limits, f"Predictions {model}")
+
+    tuning = {model: load_tuning_curve(model) for model in MODELS}
+    if selected_model and tuning[selected_model] is None:
+        raise FileNotFoundError(f"No tuning curve for {selected_model}. Run run_tuning_curves.py first.")
+    reference_curves = [tuning[model] for model in REFERENCE_MODELS if tuning[model] is not None]
+    for model, curve in tuning.items():
+        if curve is not None and (selected_model is None or model == selected_model):
+            x, train, held_out = curve
+            top = common_top([*reference_curves, curve])
+            xlabel, xticks, markersize, unit = TUNING_AXES[model]
+            marker_x = median_chosen(model)
+            label = f"Median chosen in the main result: {marker_x:g} {unit}"
+            curve_figure(x, train, held_out, top, f"Error curve {model}", xlabel, xticks, markersize, marker_x, label)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Figures of the raw spectra, of peak alignment and of model performance.")
     parser.add_argument("--data", type=str, default="./DatasetWanda.mat", help="Path to DatasetWanda.mat")
+    parser.add_argument("--model", choices=MODELS, help="Generate only the selected model's predictions and error curve")
     args = parser.parse_args()
-    #
+
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     X, Y, rows = load_spectra(args.data)
-    X = X.astype(float)
-    v = load_potentials(args.data)
-    labels = spectrum_labels(args.data, rows)
-    workflow_scheme(X, Y, v)
-    spectra_grids(X, Y, v)
-    aligner = PeakAligner(v).fit(X, Y)
-    alignment_steps(X, Y, v, labels, aligner)
-    alignment_examples(X, Y, v, labels, aligner)
-    extra_samples_figure(Y)
-    #
-    predictions = np.load(PREDICTIONS)
-    if not np.array_equal(predictions["Y"], Y):
-        raise ValueError("The saved predictions do not cover these spectra.")
-    clipped = {model: np.clip(predictions[f"{model}|{MAIN_SETUP}"], 0.0, 100.0) for model in MODELS}
-    limits = [1.06 * max(np.abs(Y[:, k] - P[:, :, k]).max() for P in clipped.values()) for k in range(len(COMPOUNDS))]
-    for model, P in clipped.items():
-        prediction_figure(Y, P, limits, f"Predictions {model}")
-    #
-    tuning = {model: load_tuning_curve(model) for model in MODELS}
-    if all(curve is not None for curve in tuning.values()):
-        top = common_top(tuning.values())
-        for model, (x, train, held_out) in tuning.items():
-            xlabel, xticks, markersize, unit = TUNING_AXES[model]
-            curve_figure(x, train, held_out, top, f"Error curve {model}", xlabel, xticks, markersize, unit, median_chosen(model))
-        print("Error curves made for both models")
+    if args.model is None:
+        X = X.astype(float)
+        v = load_potentials(args.data)
+        labels = spectrum_labels(args.data, rows)
+        workflow_scheme(X, Y, v)
+        spectra_grids(X, Y, v)
+        aligner = PeakAligner(v).fit(X, Y)
+        alignment_steps(X, Y, v, labels, aligner)
+        alignment_examples(X, Y, v, labels, aligner)
+        extra_samples_figure(Y)
+    performance_figures(Y, args.model)
     print("Saved to", OUTPUT_DIR)
 
 

@@ -14,7 +14,7 @@ from shared import KFOLD, LOCO, TARGETS, composition_groups, group_kfold_sets, l
 
 PREDICTIONS = "./Output/Predictions/held_out_predictions.npz"
 OUTPUT = "./Output/Summary.json"
-MODELS = ["PLSR-SVR", "ANN"]
+MODELS = ["PLSR-SVR", "PLSR", "ANN"]
 RESAMPLES = 4000
 
 
@@ -58,14 +58,16 @@ def main():
     for align in ["none", "alignment"]:
         for scheme in [KFOLD, LOCO]:
             setup = f"{align}|{scheme}"
-            for model in MODELS:
+            models = MODELS if align == "none" else ["PLSR-SVR", "ANN"]
+            for model in models:
                 P = predictions[f"{model}|{setup}"]
                 scores = np.array([score(Y, p) for p in P])
                 summary[f"{model}|{setup}"] = dict(rmse_mean=scores.mean(axis=0).tolist(), rmse_sd=scores.std(axis=0).tolist(), r2_mean=np.mean([r_squared(Y, p) for p in P], axis=0).tolist())
                 print(f"{model:9}| {setup:38}| RMSE {np.round(scores.mean(axis=0), 1)} SD {np.round(scores.std(axis=0), 1)} R2 {np.round(summary[f'{model}|{setup}']['r2_mean'], 2)}")
-            interval = difference_interval(Y, predictions[f"ANN|{setup}"], predictions[f"PLSR-SVR|{setup}"])
-            summary[f"ANN minus PLSR-SVR|{setup}"] = interval.tolist()
-            print(f"ANN minus PLSR-SVR, 95% interval | {setup} | low {np.round(interval[0], 1)} high {np.round(interval[1], 1)}")
+            for model in models[1:]:
+                interval = difference_interval(Y, predictions[f"{model}|{setup}"], predictions[f"PLSR-SVR|{setup}"])
+                summary[f"{model} minus PLSR-SVR|{setup}"] = interval.tolist()
+                print(f"{model} minus PLSR-SVR, 95% interval | {setup} | low {np.round(interval[0], 1)} high {np.round(interval[1], 1)}")
     summary["median_residuals"] = {model: median_residuals(Y, predictions[f"{model}|none|{KFOLD}"]) for model in MODELS}
     print("Always predicting the training mean:", np.round(summary["always_predicting_training_mean"], 1))
     print("Median residuals, PLSR-SVR:", {compound: {level: round(value, 1) for level, value in levels.items()} for compound, levels in summary["median_residuals"]["PLSR-SVR"].items()})

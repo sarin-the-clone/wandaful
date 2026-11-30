@@ -1,6 +1,6 @@
 # Simultaneous DCF, UA and AA quantification from DPV spectra
 
-Code and results for the manuscript "Simultaneous electrochemical detection of diclofenac, ascorbic acid, and uric acid using machine learning-assisted analysis of voltammetric fingerprints". PLSR-SVR is the main model, and a small 1D Transformer (ANN) is the comparison in the Appendix.
+Code and results for the manuscript "Simultaneous electrochemical detection of diclofenac, ascorbic acid, and uric acid using machine learning-assisted analysis of voltammetric fingerprints". PLSR-SVR is the main model; plain PLSR and a small 1D Transformer (ANN) are comparisons in the Appendix.
 
 ## Design
 
@@ -14,12 +14,13 @@ Code and results for the manuscript "Simultaneous electrochemical detection of d
 
 | File | Purpose |
 |---|---|
-| `shared.py` | Data loading, fold assignments and scoring, shared by both models |
+| `shared.py` | Data loading, fold assignments and scoring, shared by all three models |
 | `modeling.py` | The Transformer and its preprocessing |
 | `peak_alignment.py` | Reference-guided peak alignment, not used in the manuscript |
 | `run_plsr_svr.py` | PLSR-SVR results, saved to `Output/PLSR-SVR/` |
+| `run_plsr.py` | Plain PLSR results, saved to `Output/PLSR/` |
 | `run_ann.py` | ANN results, saved to `Output/ANN/` |
-| `run_predictions.py` | Held-out predictions of both models, saved to `Output/Predictions/` |
+| `run_predictions.py` | Held-out predictions of all three models, saved to `Output/Predictions/` |
 | `run_summary.py` | The numbers reported in the manuscript, from the saved predictions, saved to `Output/Summary.json` |
 | `run_tuning_curves.py` | Error against PLS components and epochs, saved to `Output/Tuning curves/` |
 | `run_learning_curve.py` | Error against the number of training compositions, saved to `Output/Learning curves/` |
@@ -38,9 +39,13 @@ Add `--align` to `run_plsr_svr.py` or `run_ann.py` for the alignment variant, sa
 | `Extra samples PLSR-SVR.png` | Figure 5 |
 | `Predictions ANN.png` | Figure A1 |
 | `Error curve ANN.png` | Figure A2 |
+| `Predictions PLSR.png` | Figure A3 (held-out predictions from the same fits as Table A1) |
+| `Error curve PLSR.png` | Figure A4 (1–15 components, with the median fold-specific selection marked) |
 | `Peak alignment steps.png`, `Peak alignment problems.png` | Not used |
 
 Figure 1, the calibration of the single compounds, is not made here.
+
+For the plain PLSR figures, run `python run_plsr.py`, `python run_tuning_curves.py --model PLSR` and `python make_figures.py --model PLSR`. Figure A3 and Table A1 use the component count that minimized mean inner-validation RMSE for each outer training set. The dashed line in Figure A4 summarizes those 50 selections.
 
 ## Reproducing the results
 
@@ -49,6 +54,7 @@ pip install numpy scipy scikit-learn skorch torch matplotlib joblib
 
 python run_plsr_svr.py
 python run_plsr_svr.py --align
+python run_plsr.py
 python run_ann.py
 python run_ann.py --align
 python run_predictions.py

@@ -8,7 +8,6 @@ import numpy as np
 from scipy.io import loadmat
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 
-from modeling import rmse
 from peak_alignment import FIRST_CHANNEL, PeakAligner
 
 TARGETS = ["DCF", "UA", "AA"]
@@ -16,6 +15,13 @@ FOLDS = 5
 STRAT_BINS = (-np.inf, 5, 40, np.inf)
 KFOLD = f"{FOLDS}-fold group"
 LOCO = "leave-one-composition-out"
+
+
+def rmse(true, pred, axis=0):
+    """Root mean squared error, kept here so the chemometric scripts do not require the ANN dependencies."""
+    true = np.asarray(true, dtype=np.float32)
+    pred = np.asarray(pred, dtype=np.float32)
+    return np.sqrt(np.mean((true - pred) ** 2, axis=axis))
 
 
 def load_spectra(path):
