@@ -83,11 +83,11 @@ python run_learning_curve.py --model ANN
 python make_figures.py
 ```
 
-On 24 CPU threads, each `run_ann.py` run takes about an hour, `run_predictions.py` about 15 minutes, `run_tuning_curves.py` about 10 minutes, and the ANN learning curve, with its three random draws of training compositions, about 7 hours. The other steps take seconds to a minute. The learning curve saves after each point, so an interrupted run continues when started again.
+The ANN scripts default to CPU training. On an NVIDIA GPU with a CUDA-enabled PyTorch installation, use `python run_ann.py --device cuda`. The `--n-jobs` option controls how many fits run in parallel.
 
-ANN results are seeded, on one CPU thread per fit, but can change with library versions. These results used Python 3.12, numpy 2.5, scipy 1.18, scikit-learn 1.9, skorch 1.4, torch 2.15 and joblib 1.6.
+For the main learning curves, `run_learning_curve.py` saves each completed training size and draw. Rerunning the same command resumes from the saved points.
 
-All reported results were run on the CPU. A CUDA build of torch with `--device cuda --n-jobs 8` was about 2.7 times faster on an RTX 5070 Ti Laptop GPU.
+Each ANN fit sets the NumPy and PyTorch random seeds. Results can vary with library versions. These results used Python 3.12, numpy 2.5, scipy 1.18, scikit-learn 1.9, skorch 1.4, torch 2.15 and joblib 1.6.
 
 ## History
 
